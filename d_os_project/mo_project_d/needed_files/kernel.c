@@ -11,11 +11,18 @@
 printString(char*);               /*interrupt 0x10  */
 readString(char*);            /*interrupt 0x16  */
 readSector(char*, int);
+writeSector(char*, int);
 printChar(char);
 void handleInterrupt21(int, int, int, int);
 void readFile(char* file, char* buffer, int* address);
 void executeProgram(char*); 
-void terminate();       //infinite loop to hang up the computer
+void terminate();    
+void deleteFile(char* filename);    //delete file from dir and map
+void loadMapDir(char* map, char* dir);    //load map and dir
+void writeFile(char* buffer, char* filename, int numberOfSectors);
+int matchFilename(char* dir, int index, char* filename); //helper method to find/match filename
+void updateMapDir(char* map, char* dir);  //update map and dir with inputs
+
 
 main() {
 
@@ -70,6 +77,10 @@ main() {
         //Call executeProgram - read tstpr2 to buffer, place in 0x2000, start the program
        
        makeInterrupt21();              /*Ties custom function to Int 21 call.  */
+       
+       //test writeFile
+       //interrupt(0x21, 8, "This is a test message", "testmg" , 3);
+       
        interrupt(0x21, 4, "shell", 0, 0);    //calls int-21 to execute shell 
         
           
@@ -160,6 +171,26 @@ readSector(char* buffer, int sector)
 
 }
 
+//Write to a sector
+writeSector(char* buffer, int sector)
+{
+
+  int ah = 3;      /*BIOS to write to a sector  */
+  int al = 1;       /*# of sectors to read  */
+  int bx = buffer;   /*Store read daprintChar(char c)ta to  */
+  int ch = 0;       /*track */
+  int cl = sector+1;  /*Relative sector (sector+1)  */
+  int dh = 0;       /*head  */
+  int dl = 0x80;     /*device number - 0x80 = hard disk  */
+  
+  int ax = ah*256+al; int cx = ch*256+cl; int dx = dh*256+dl;
+  
+
+  /* Int 0x13 - read from sector 30 -> buffer (bx)  */
+  interrupt(0x13, ax, buffer, cx, dx);        
+
+}
+
 /*Custom function to tie to interrupt 0x21  */
 void handleInterrupt21(int ax, int bx, int cx, int dx)
 {
@@ -188,6 +219,18 @@ void handleInterrupt21(int ax, int bx, int cx, int dx)
     case 5:   //hang up using infinite loop
       terminate();
       break;
+      
+    case 6:   //write sector - bx=char array to hold the sector to write, cx=sector number to write to
+      writeSector(bx, cx);
+      break;
+      
+    case 7: //delete file - bx = char array holding filename to delete
+      deleteFile(bx);
+      break;
+      
+    case 8: //bx = array holding file contents, cx=filename(array), dx=# of sectors
+      writeFile(bx, cx, dx);
+      break;
     
     default:
       printString("\r\nInvalid option selected.");
@@ -208,25 +251,41 @@ void readFile(char* fname, char* buffer, int* read) {
   int i;
   int j;
   int x;              /*Holds the index of the current entry*/
+  int y = 0;
   *read = 0;          /*# of sectors read */
+  
+  
+  while (fname[y] != '\0' && y < len) {
+    y++;
+  }
   
   interrupt(0x21, 2, entry, 2, 0);   /*Read from directory(sector 2) > entry*/
   for(i=0; i < 16; i++) {
     x = i*b;                    /*start point for the current cycle*/
     found = 1;
-    for (j=0; j < len; j++) {
+    for (j=0; j < y; j++) {
         /*check if filename matches*/
         if (entry[x+j] != fname[j]) {
           found = 0;
           break;                  /*break if not */
         }
     }
+    while (j < len) {
+      if (entry[x+j] != 0) {
+          found = 0;
+          break;                  /*break if not */
+        }
+        j++;
+    }
     if (found == 1) break;      /* if filename found, continue*/
-    if(i == 15) {
+    
+    }
+  
+  if(found == 0) {
       *read = 0;         /*Otherwise, return if its the last iteration */
       return;
-    }
   }
+      
   for (j = 0; j < sectors; j++) {   /*Search for sector numbers */
       i = x+6+j;                    /*bookmark the point after filename */
       /*Check for 0 entry   */
@@ -271,8 +330,162 @@ void terminate() {
 }
 
 
+void loadMapDir(char* map, char* dir) 
+{
+    interrupt(0x21, 2, map, 1);   //read map > map[]
+    interrupt(0x21, 2, dir, 2);   //read dir > dir[]
+}
+
+void updateMapDir(char* map, char* dir)
+{
+    interrupt(0x21, 6, map, 1);   //write updated map back to the disk
+    interrupt(0x21, 6, dir, 2);   //write updated dir back to the disk
+}
+
+void deleteFile(char* filename) {
+  
+  char map[512];    //hold map
+  char dir[512];    //hold dir
+  int ad;           //current address
+  int sector;       
+  int found;
+  int i, j, x;
+  
+  int filesize = 32;    //size of a single file in dir
+  
+  
+  loadMapDir(map, dir);   //load map and dir
+  
+  for (i = 0; i < 16; i++) {    //max files = 16
+    ad = i * 32;                    //32 = max size of file info
+    found = 1;
+    
+    if (dir[ad] != filename[0]) {    //if the beginning of filename doesnt match current, move to next loop
+      found = 0;
+      continue;
+    }
+      
+    else {                          //check remaining chars
+      for (j = 0; j < 6; j++) {
+        if (dir[ad+j] != filename[j]) {
+          found = 0;
+          break;          //if not found, break out of the current loop
+        }
+        
+      } //end of j < 6
+      //if filename was not found, continue
+        if (found != 1) continue;
+        
+        for (x = 6; x < 32; x++) {
+          sector = dir[ad+x];           //get sector number
+          if (sector == 0) break;       //break if no sector number is encountered
+          map[sector] = 0;              //clear the sector in the map
+          
+        } //end of x < 32
+        
+        if (found == 1) break;    //break if found
+  
+    } //end of else
+    
+  }//end of i < 16
+  
+  if (found != 1) return; //return if no file found
+  
+  dir[ad] = '\0';     //set beginning of found filename to null
+  
+  interrupt(0x21, 6, map, 1);   //write updated map back to the disk
+  interrupt(0x21, 6, dir, 2);   //write updated dir back to the disk
+
+}
 
 
+void writeFile(char* buffer, char* filename, int numberOfSectors) 
+{
+  char map[512];
+  char dir[512];
+  
+  int s;  //counter for free sectors found 
+  int found = 0;
+  int free[512];    //track free sectors
+  int e;    //free directory entry
+  int i, j, y;
+  
+  loadMapDir(map, dir);   //load map and dir
+  
+  for (j = 0; j < 16; j++)    //find free entry in directory
+  {
+    e = j*32;   //save free dir entry address
+    if (j == 15 && dir[e] != '\0')   //if no free dir entries found, return
+      return;
+    
+    if (dir[e] == '\0')
+      continue;
+  } //end of j < 16
+  
+  for(s=0 ; s < numberOfSectors; s++)   //find empty sectors = numberOfSectors, in map
+  {
+    for (i=3; i < 512; i++)
+    {
+      if (map[i] == 0) {
+        map[i] = 0xFF;
+        free[s] = i;    //save the free sector number
+        found ++;
+        break;          //break out of i < 512
+      }
 
+    } //end of i < 512
+    
+    
+  } //end of s < num....  
+  if (found < numberOfSectors)
+        return;             //return if not enough free sectors available
+  
+  //enough free sectors && free dir entry address identified
+  
+  for (i=0; i < 6; i++) //save filename to dir
+  {
+    if (filename[i] == '\0') {  //end early if filename is shorter than 6
+      dir[e+i] = '\0';
+      continue;
+    }
+    dir[e+i] = filename[i];   //get filename
+  } //end of i < 6
+  
+  for (s=0; s < numberOfSectors; s++) 
+  {
+    dir[e+6+s] = free[s];   //save sector number to dir entry
 
+    interrupt(0x21, 6, buffer+512*s, free[s]);
+      
+  }
+  
+  for (s=numberOfSectors+6; s < 32; s++)  //set rest of entry to 0
+    dir[e+s] = 0;
+  
+  
+  
+  //write map && dir back to disk
+  updateMapDir(map,dir);
 
+}
+
+//----------------
+
+int matchFilename(char* dir, int index, char* filename)
+{
+    int match = 1;
+    int i;
+    
+    for (i = 0; i < 6; i++)         //size of file = 6 bytes
+    {
+        if (filename[i] != dir[i+index])      //check each car
+        {
+            match = 0;
+            break;
+        }
+        if (filename[i] == '\0')        //if end of filename, break
+            break;
+    }
+    
+    return match;
+}

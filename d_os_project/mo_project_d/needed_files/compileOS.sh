@@ -38,7 +38,7 @@ as86 userlib.asm -o userlib_asm.o
 ld86 -o shell -d shell_c.o userlib_asm.o
 ./loadFile shell
 
-#./loadFile message.txt	#save message.txt to disk and update map/directory
+./loadFile message.txt	#save message.txt to disk and update map/directory
 
 #Compile and load tstpr1
 #bcc -ansi -c -o tstpr1.o tstpr1.c
